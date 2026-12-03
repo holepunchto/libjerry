@@ -128,6 +128,9 @@ struct js_env_s {
     js_unhandled_rejection_cb unhandled_rejection;
     void *unhandled_rejection_data;
 
+    js_stack_emptied_cb stack_emptied;
+    void *stack_emptied_data;
+
     js_dynamic_import_cb dynamic_import;
     void *dynamic_import_data;
   } callbacks;
@@ -599,6 +602,13 @@ js__unhandled_rejection(js_env_t *env, js_promise_rejection_t *rejection) {
 }
 
 static inline void
+js__stack_emptied(js_env_t *env) {
+  if (env->callbacks.stack_emptied == NULL || env->terminating) return;
+
+  env->callbacks.stack_emptied(env, env->callbacks.stack_emptied_data);
+}
+
+static inline void
 js__run_microtasks(js_env_t *env) {
   int err;
 
@@ -659,6 +669,8 @@ js__run_microtasks(js_env_t *env) {
   }
 
   env->depth--;
+
+  if (env->depth == 0) js__stack_emptied(env);
 }
 
 static inline int
@@ -956,6 +968,9 @@ js_create_env(uv_loop_t *loop, js_platform_t *platform, const js_env_options_t *
   env->callbacks.unhandled_rejection = NULL;
   env->callbacks.unhandled_rejection_data = NULL;
 
+  env->callbacks.stack_emptied = NULL;
+  env->callbacks.stack_emptied_data = NULL;
+
   env->callbacks.dynamic_import = NULL;
   env->callbacks.dynamic_import_data = NULL;
 
@@ -1089,6 +1104,14 @@ int
 js_on_unhandled_rejection(js_env_t *env, js_unhandled_rejection_cb cb, void *data) {
   env->callbacks.unhandled_rejection = cb;
   env->callbacks.unhandled_rejection_data = data;
+
+  return 0;
+}
+
+int
+js_on_stack_emptied(js_env_t *env, js_stack_emptied_cb cb, void *data) {
+  env->callbacks.stack_emptied = cb;
+  env->callbacks.stack_emptied_data = data;
 
   return 0;
 }
@@ -1432,6 +1455,8 @@ js_run_script(js_env_t *env, const char *file, size_t len, int offset, js_value_
       env->exception = parsed;
     } else {
       js__uncaught_exception(env, parsed);
+
+      js__stack_emptied(env);
     }
 
     return js__error(env);
@@ -1452,10 +1477,14 @@ js_run_script(js_env_t *env, const char *file, size_t len, int offset, js_value_
       env->exception = value;
     } else {
       js__uncaught_exception(env, value);
+
+      js__stack_emptied(env);
     }
 
     return js__error(env);
   }
+
+  if (env->depth == 0) js__stack_emptied(env);
 
   if (result == NULL) jerry_value_free(value);
   else {
@@ -1572,6 +1601,8 @@ js_prepare_script_with_code_cache(js_env_t *env, const char *file, size_t len, i
         env->exception = handle;
       } else {
         js__uncaught_exception(env, handle);
+
+        js__stack_emptied(env);
       }
 
       return js__error(env);
@@ -1671,6 +1702,8 @@ js_create_script_code_cache(js_env_t *env, js_script_t *script, const void **dat
       env->exception = rc;
     } else {
       js__uncaught_exception(env, rc);
+
+      js__stack_emptied(env);
     }
 
     return js__error(env);
@@ -1708,6 +1741,8 @@ js_run_prepared_script(js_env_t *env, js_script_t *script, js_value_t **result) 
       env->exception = handle;
     } else {
       js__uncaught_exception(env, handle);
+
+      js__stack_emptied(env);
     }
 
     return js__error(env);
@@ -1741,10 +1776,14 @@ js_run_prepared_script(js_env_t *env, js_script_t *script, js_value_t **result) 
       env->exception = value;
     } else {
       js__uncaught_exception(env, value);
+
+      js__stack_emptied(env);
     }
 
     return js__error(env);
   }
+
+  if (env->depth == 0) js__stack_emptied(env);
 
   if (result == NULL) jerry_value_free(value);
   else {
@@ -1959,6 +1998,8 @@ js_create_module(js_env_t *env, const char *name, size_t len, int offset, js_val
       env->exception = handle;
     } else {
       js__uncaught_exception(env, handle);
+
+      js__stack_emptied(env);
     }
 
     return js__error(env);
@@ -2191,6 +2232,8 @@ js_set_module_export(js_env_t *env, js_module_t *module, js_value_t *name, js_va
       env->exception = exception;
     } else {
       js__uncaught_exception(env, exception);
+
+      js__stack_emptied(env);
     }
 
     return js__error(env);
@@ -2278,10 +2321,14 @@ js_instantiate_module(js_env_t *env, js_module_t *module, js_module_resolve_cb c
       env->exception = exception;
     } else {
       js__uncaught_exception(env, exception);
+
+      js__stack_emptied(env);
     }
 
     return js__error(env);
   }
+
+  if (env->depth == 0) js__stack_emptied(env);
 
   jerry_value_free(exception);
 
@@ -2358,10 +2405,14 @@ js_run_module(js_env_t *env, js_module_t *module, js_value_t **result) {
       env->exception = value;
     } else {
       js__uncaught_exception(env, value);
+
+      js__stack_emptied(env);
     }
 
     return js__error(env);
   }
+
+  if (env->depth == 0) js__stack_emptied(env);
 
   if (result == NULL) jerry_value_free(promise);
   else {
@@ -2660,6 +2711,8 @@ js_define_properties(js_env_t *env, js_value_t *object, js_property_descriptor_t
         env->exception = exception;
       } else {
         js__uncaught_exception(env, exception);
+
+        js__stack_emptied(env);
       }
 
       return js__error(env);
@@ -3571,6 +3624,8 @@ js_compile_function_with_code_cache(js_env_t *env, const char *name, size_t name
       env->exception = handle;
     } else {
       js__uncaught_exception(env, handle);
+
+      js__stack_emptied(env);
     }
 
     return js__error(env);
@@ -3641,6 +3696,8 @@ js_create_function_code_cache(js_env_t *env, js_value_t *function, const void **
       env->exception = rc;
     } else {
       js__uncaught_exception(env, rc);
+
+      js__stack_emptied(env);
     }
 
     return js__error(env);
@@ -4488,10 +4545,14 @@ js_coerce_to_number(js_env_t *env, js_value_t *value, js_value_t **result) {
       env->exception = number;
     } else {
       js__uncaught_exception(env, number);
+
+      js__stack_emptied(env);
     }
 
     return js__error(env);
   }
+
+  if (env->depth == 0) js__stack_emptied(env);
 
   *result = js__value_to_abi(number);
 
@@ -4519,10 +4580,14 @@ js_coerce_to_string(js_env_t *env, js_value_t *value, js_value_t **result) {
       env->exception = string;
     } else {
       js__uncaught_exception(env, string);
+
+      js__stack_emptied(env);
     }
 
     return js__error(env);
   }
+
+  if (env->depth == 0) js__stack_emptied(env);
 
   *result = js__value_to_abi(string);
 
@@ -4550,10 +4615,14 @@ js_coerce_to_object(js_env_t *env, js_value_t *value, js_value_t **result) {
       env->exception = object;
     } else {
       js__uncaught_exception(env, object);
+
+      js__stack_emptied(env);
     }
 
     return js__error(env);
   }
+
+  if (env->depth == 0) js__stack_emptied(env);
 
   *result = js__value_to_abi(object);
 
@@ -4623,10 +4692,14 @@ js_instanceof(js_env_t *env, js_value_t *object, js_value_t *constructor, bool *
       env->exception = value;
     } else {
       js__uncaught_exception(env, value);
+
+      js__stack_emptied(env);
     }
 
     return js__error(env);
   }
+
+  if (env->depth == 0) js__stack_emptied(env);
 
   *result = jerry_value_to_boolean(value);
 
@@ -5815,6 +5888,8 @@ js_get_array_elements(js_env_t *env, js_value_t *array, js_value_t **elements, s
         env->exception = value;
       } else {
         js__uncaught_exception(env, value);
+
+        js__stack_emptied(env);
       }
 
       return js__error(env);
@@ -5828,6 +5903,8 @@ js_get_array_elements(js_env_t *env, js_value_t *array, js_value_t **elements, s
   }
 
   env->depth--;
+
+  if (env->depth == 0) js__stack_emptied(env);
 
   if (result) *result = written;
 
@@ -5854,6 +5931,8 @@ js_set_array_elements(js_env_t *env, js_value_t *array, js_value_t *const elemen
         env->exception = exception;
       } else {
         js__uncaught_exception(env, exception);
+
+        js__stack_emptied(env);
       }
 
       return js__error(env);
@@ -5863,6 +5942,8 @@ js_set_array_elements(js_env_t *env, js_value_t *array, js_value_t *const elemen
   }
 
   env->depth--;
+
+  if (env->depth == 0) js__stack_emptied(env);
 
   return 0;
 }
@@ -5899,10 +5980,14 @@ js_set_prototype(js_env_t *env, js_value_t *object, js_value_t *prototype) {
       env->exception = value;
     } else {
       js__uncaught_exception(env, value);
+
+      js__stack_emptied(env);
     }
 
     return js__error(env);
   }
+
+  if (env->depth == 0) js__stack_emptied(env);
 
   jerry_value_free(value);
 
@@ -5954,10 +6039,14 @@ js__set_integrity_level(js_env_t *env, js_value_t *object, const char *method) {
       env->exception = value;
     } else {
       js__uncaught_exception(env, value);
+
+      js__stack_emptied(env);
     }
 
     return js__error(env);
   }
+
+  if (env->depth == 0) js__stack_emptied(env);
 
   jerry_value_free(value);
 
@@ -5993,10 +6082,14 @@ js_get_property_names(js_env_t *env, js_value_t *object, js_value_t **result) {
       env->exception = value;
     } else {
       js__uncaught_exception(env, value);
+
+      js__stack_emptied(env);
     }
 
     return js__error(env);
   }
+
+  if (env->depth == 0) js__stack_emptied(env);
 
   if (result == NULL) jerry_value_free(value);
   else {
@@ -6061,10 +6154,14 @@ js_get_filtered_property_names(js_env_t *env, js_value_t *object, js_key_collect
       env->exception = value;
     } else {
       js__uncaught_exception(env, value);
+
+      js__stack_emptied(env);
     }
 
     return js__error(env);
   }
+
+  if (env->depth == 0) js__stack_emptied(env);
 
   if (result == NULL) jerry_value_free(value);
   else {
@@ -6095,10 +6192,14 @@ js_get_property(js_env_t *env, js_value_t *object, js_value_t *key, js_value_t *
       env->exception = value;
     } else {
       js__uncaught_exception(env, value);
+
+      js__stack_emptied(env);
     }
 
     return js__error(env);
   }
+
+  if (env->depth == 0) js__stack_emptied(env);
 
   if (result == NULL) jerry_value_free(value);
   else {
@@ -6129,10 +6230,14 @@ js_has_property(js_env_t *env, js_value_t *object, js_value_t *key, bool *result
       env->exception = value;
     } else {
       js__uncaught_exception(env, value);
+
+      js__stack_emptied(env);
     }
 
     return js__error(env);
   }
+
+  if (env->depth == 0) js__stack_emptied(env);
 
   if (result) *result = jerry_value_is_true(value);
 
@@ -6160,10 +6265,14 @@ js_has_own_property(js_env_t *env, js_value_t *object, js_value_t *key, bool *re
       env->exception = value;
     } else {
       js__uncaught_exception(env, value);
+
+      js__stack_emptied(env);
     }
 
     return js__error(env);
   }
+
+  if (env->depth == 0) js__stack_emptied(env);
 
   if (result) *result = jerry_value_is_true(value);
 
@@ -6191,10 +6300,14 @@ js_set_property(js_env_t *env, js_value_t *object, js_value_t *key, js_value_t *
       env->exception = exception;
     } else {
       js__uncaught_exception(env, exception);
+
+      js__stack_emptied(env);
     }
 
     return js__error(env);
   }
+
+  if (env->depth == 0) js__stack_emptied(env);
 
   jerry_value_free(exception);
 
@@ -6220,10 +6333,14 @@ js_delete_property(js_env_t *env, js_value_t *object, js_value_t *key, bool *res
       env->exception = value;
     } else {
       js__uncaught_exception(env, value);
+
+      js__stack_emptied(env);
     }
 
     return js__error(env);
   }
+
+  if (env->depth == 0) js__stack_emptied(env);
 
   if (result) *result = jerry_value_is_true(value);
 
@@ -6251,10 +6368,14 @@ js_get_named_property(js_env_t *env, js_value_t *object, const char *name, js_va
       env->exception = value;
     } else {
       js__uncaught_exception(env, value);
+
+      js__stack_emptied(env);
     }
 
     return js__error(env);
   }
+
+  if (env->depth == 0) js__stack_emptied(env);
 
   if (result == NULL) jerry_value_free(value);
   else {
@@ -6285,10 +6406,14 @@ js_has_named_property(js_env_t *env, js_value_t *object, const char *name, bool 
       env->exception = value;
     } else {
       js__uncaught_exception(env, value);
+
+      js__stack_emptied(env);
     }
 
     return js__error(env);
   }
+
+  if (env->depth == 0) js__stack_emptied(env);
 
   if (result) *result = jerry_value_is_true(value);
 
@@ -6316,10 +6441,14 @@ js_set_named_property(js_env_t *env, js_value_t *object, const char *name, js_va
       env->exception = exception;
     } else {
       js__uncaught_exception(env, exception);
+
+      js__stack_emptied(env);
     }
 
     return js__error(env);
   }
+
+  if (env->depth == 0) js__stack_emptied(env);
 
   jerry_value_free(exception);
 
@@ -6345,10 +6474,14 @@ js_delete_named_property(js_env_t *env, js_value_t *object, const char *name, bo
       env->exception = value;
     } else {
       js__uncaught_exception(env, value);
+
+      js__stack_emptied(env);
     }
 
     return js__error(env);
   }
+
+  if (env->depth == 0) js__stack_emptied(env);
 
   if (result) *result = jerry_value_is_true(value);
 
@@ -6376,10 +6509,14 @@ js_get_element(js_env_t *env, js_value_t *object, uint32_t index, js_value_t **r
       env->exception = value;
     } else {
       js__uncaught_exception(env, value);
+
+      js__stack_emptied(env);
     }
 
     return js__error(env);
   }
+
+  if (env->depth == 0) js__stack_emptied(env);
 
   if (result == NULL) jerry_value_free(value);
   else {
@@ -6418,10 +6555,14 @@ js_has_element(js_env_t *env, js_value_t *object, uint32_t index, bool *result) 
       env->exception = value;
     } else {
       js__uncaught_exception(env, value);
+
+      js__stack_emptied(env);
     }
 
     return js__error(env);
   }
+
+  if (env->depth == 0) js__stack_emptied(env);
 
   if (result) *result = jerry_value_is_true(value);
 
@@ -6449,10 +6590,14 @@ js_set_element(js_env_t *env, js_value_t *object, uint32_t index, js_value_t *va
       env->exception = exception;
     } else {
       js__uncaught_exception(env, exception);
+
+      js__stack_emptied(env);
     }
 
     return js__error(env);
   }
+
+  if (env->depth == 0) js__stack_emptied(env);
 
   jerry_value_free(exception);
 
@@ -6478,10 +6623,14 @@ js_delete_element(js_env_t *env, js_value_t *object, uint32_t index, bool *resul
       env->exception = value;
     } else {
       js__uncaught_exception(env, value);
+
+      js__stack_emptied(env);
     }
 
     return js__error(env);
   }
+
+  if (env->depth == 0) js__stack_emptied(env);
 
   if (result) *result = jerry_value_is_true(value);
 
@@ -6824,10 +6973,14 @@ js_call_function(js_env_t *env, js_value_t *receiver, js_value_t *function, size
       env->exception = value;
     } else {
       js__uncaught_exception(env, value);
+
+      js__stack_emptied(env);
     }
 
     return js__error(env);
   }
+
+  if (env->depth == 0) js__stack_emptied(env);
 
   if (result == NULL) jerry_value_free(value);
   else {
@@ -6866,6 +7019,8 @@ js_call_function_with_checkpoint(js_env_t *env, js_value_t *receiver, js_value_t
   if (env->exception) {
     jerry_value_free(value);
 
+    if (env->depth == 0) js__stack_emptied(env);
+
     return js__error(env);
   }
 
@@ -6874,10 +7029,14 @@ js_call_function_with_checkpoint(js_env_t *env, js_value_t *receiver, js_value_t
       env->exception = value;
     } else {
       js__uncaught_exception(env, value);
+
+      js__stack_emptied(env);
     }
 
     return js__error(env);
   }
+
+  if (env->depth == 0) js__stack_emptied(env);
 
   if (result == NULL) jerry_value_free(value);
   else {
@@ -6914,10 +7073,14 @@ js_new_instance(js_env_t *env, js_value_t *constructor, size_t argc, js_value_t 
       env->exception = value;
     } else {
       js__uncaught_exception(env, value);
+
+      js__stack_emptied(env);
     }
 
     return js__error(env);
   }
+
+  if (env->depth == 0) js__stack_emptied(env);
 
   if (result == NULL) jerry_value_free(value);
   else {
